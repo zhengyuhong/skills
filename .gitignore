@@ -1,0 +1,46 @@
+# Queue bindings and credentials (any level)
+config.json
+catalog.json
+routing.json
+directory.json
+config.*.json
+!config.example.json
+*.local.json
+*.private.json
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials*.json
+secrets/
+private/
+.local/
+
+# Local queue state
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.log
+state/
+*.jsonl
+
+# Generated packages and caches
+*.zip
+*.tar
+*.tar.gz
+dist/
+build/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+.DS_Store
+
+# Private voice state
+state.json
+lock
