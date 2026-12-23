@@ -51,8 +51,11 @@ func init() {
 	}
 }
 
+// Only a passive receipt lookup can outlive the normal command timeout.
+const statusTimeout = 480
+
 func capabilities() Object {
-	return Object{"version": appserver.Version, "commands": caps.Commands, "rpc": caps.RPC, "timeout_seconds": 60}
+	return Object{"version": appserver.Version, "commands": caps.Commands, "rpc": caps.RPC, "timeout_seconds": 60, "status_timeout_seconds": statusTimeout}
 }
 
 type command struct {
@@ -60,6 +63,8 @@ type command struct {
 	root, wait             int
 	mid, mode, turn        string
 	after                  int64
+	projectsOnly           bool
+	before, since          string
 }
 
 func parse(args []string, input io.Reader) (command, error) {
@@ -104,7 +109,7 @@ func parse(args []string, input io.Reader) (command, error) {
 	if c.op == "list" {
 		c.op = args[0]
 	}
-	if c.op == "progress" || c.op == "events" || c.op == "reasoning" {
+	if c.op == "status" || c.op == "timeline" || c.op == "progress" || c.op == "events" || c.op == "reasoning" {
 		c.wait = 0
 	}
 	seen := map[string]bool{}
@@ -114,14 +119,21 @@ func parse(args []string, input io.Reader) (command, error) {
 			return c, userError("参数重复或无效")
 		}
 		seen[k] = true
-		if k == "--wait-seconds" {
+		if k == "--view" {
+			if v != "projects" {
+				return c, userError("目录视图仅支持 projects")
+			}
+			c.projectsOnly = true
+		} else if k == "--wait-seconds" {
 			n, err := strconv.Atoi(v)
-			minimum := 0
+			minimum, maximum := 0, 60
 			if c.op == "wait" {
 				minimum = 1
+			} else if c.op == "status" {
+				maximum = statusTimeout
 			}
-			if err != nil || n < minimum || n > 60 || strconv.Itoa(n) != v {
-				return c, userError("等待秒数须为 " + strconv.Itoa(minimum) + " 到 60")
+			if err != nil || n < minimum || n > maximum || strconv.Itoa(n) != v {
+				return c, userError("等待秒数须为 " + strconv.Itoa(minimum) + " 到 " + strconv.Itoa(maximum))
 			}
 			c.wait = n
 		} else if k == "--after" {
@@ -143,6 +155,10 @@ func parse(args []string, input io.Reader) (command, error) {
 			c.root = n
 		} else if !store.Valid(v) {
 			return c, userError("目标标识无效")
+		} else if k == "--before" {
+			c.before = v
+		} else if k == "--since" {
+			c.since = v
 		} else if k == "--turn-id" {
 			c.turn = v
 		} else if k == "--message-id" {
@@ -157,6 +173,15 @@ func parse(args []string, input io.Reader) (command, error) {
 		if !strings.HasSuffix(k, "?") && !seen[k] {
 			return c, userError("目标标识无效")
 		}
+	}
+	if c.op == "status" && c.wait > 0 && c.mid == "" {
+		return c, userError("等待回复需要指定原消息回执")
+	}
+	if c.op == "timeline" && c.wait > 0 && c.since == "" {
+		return c, userError("等待新事件需要会话游标")
+	}
+	if c.before != "" && c.since != "" {
+		return c, userError("一次只能选择一个翻页方向")
 	}
 	if c.op == "prepare" && (c.mode == "steer") != (c.turn != "") {
 		return c, userError("补充指令必须绑定执行轮次")

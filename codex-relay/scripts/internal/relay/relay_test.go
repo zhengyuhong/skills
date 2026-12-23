@@ -98,6 +98,22 @@ func TestDecisionBinding(t *testing.T) {
 	}
 }
 
+func TestStatusWait(t *testing.T) {
+	for _, tc := range []struct {
+		line string
+		wait int
+	}{
+		{"message status --thread-id test", 0},
+		{"message status --thread-id test --message-id item --wait-seconds 60", 60},
+		{"message status --thread-id test --message-id item --wait-seconds 480", 480},
+	} {
+		c, err := parse(strings.Fields(tc.line), strings.NewReader(""))
+		if err != nil || c.wait != tc.wait {
+			t.Fatal(tc.line, c.wait, err)
+		}
+	}
+}
+
 func TestAppendCommands(t *testing.T) {
 	for _, line := range []string{
 		"message steer --thread-id test",
@@ -105,6 +121,9 @@ func TestAppendCommands(t *testing.T) {
 		"message wait --thread-id test --wait-seconds 0",
 		"message send --thread-id test --wait-seconds 61",
 		"message status --thread-id test --message-id ../bad",
+		"message status --thread-id test --wait-seconds 1",
+		"message status --thread-id test --message-id item --wait-seconds 481",
+		"message wait --thread-id test --message-id item --wait-seconds 61",
 		"decision prepare --thread-id test --mode steer",
 		"decision prepare --thread-id test --mode queue --turn-id turn",
 		"rpc thread/queue/start",
@@ -147,6 +166,27 @@ func TestProjectNumbering(t *testing.T) {
 	}{{"c", 1}, {"a", 2}, {"b", 0}} {
 		if ps[i].ID != want.id || string(ps[i].raw) != string(raw[want.index]) {
 			t.Errorf("inconsistent project number %d: %+v", i+1, ps[i])
+		}
+	}
+}
+
+func TestProjectView(t *testing.T) {
+	first, missing := "one", "unknown"
+	groups := []project{{ID: first, Name: "同名"}, {ID: "two", Name: "同名"}}
+	sessions := []store.Summary{{ProjectID: &first}, {ProjectID: &first}, {}, {ProjectID: &missing}}
+	out := projectView(groups, sessions, false)
+	rows := out["projects"].([]Object)
+	if out["project_count"] != 2 || out["session_count"] != 4 || out["ungrouped_count"] != 2 ||
+		rows[0]["session_count"] != 2 || rows[1]["session_count"] != 0 {
+		t.Fatal(out)
+	}
+	out = projectView(nil, sessions, true)
+	if out["labels_unavailable"] != true || out["ungrouped_count"] != len(sessions) || out["project_count"] != 0 {
+		t.Fatal(out)
+	}
+	for _, args := range []string{"thread list --view projects --view projects", "project list --view projects", "thread list --view"} {
+		if _, err := parse(strings.Fields(args), strings.NewReader("")); err == nil {
+			t.Fatal(args)
 		}
 	}
 }

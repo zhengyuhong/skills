@@ -20,9 +20,9 @@ bin/%/scripts/codex-relay: $(SOURCES) Makefile
 .PRECIOUS: bin/%/scripts/codex-relay
 dist/codex-relay-%.zip: bin/%/scripts/codex-relay ../SKILL.md
 	mkdir -p dist
-	cp ../SKILL.md bin/$*/
-	cd bin/$* && zip -X -q - SKILL.md scripts/codex-relay > ../../$@.tmp
-	mv $@.tmp $@
+	zip -X -q -j - ../SKILL.md > $@.tmp.zip
+	cd bin/$* && zip -X -q ../../$@.tmp.zip scripts/codex-relay
+	mv $@.tmp.zip $@
 
 package: dist/codex-relay-$(HOST).zip
 
@@ -32,9 +32,12 @@ integration: package
 release: $(PACKAGES)
 	cd dist && shasum -a 256 $(notdir $(PACKAGES)) > SHA256SUMS && shasum -a 256 -c SHA256SUMS
 
-.PHONY: install install-personal
+.PHONY: install install-personal install-workbuddy
 install: build
 	sh install.sh --build
 
-install-personal: package
+install-workbuddy: build
+	sh install.sh --build --workbuddy
+
+install-personal: dist/codex-relay-$(HOST).zip
 	sh install.sh --build --personal

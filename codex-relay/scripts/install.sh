@@ -7,8 +7,10 @@ umask 077
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 source=release
 personal=no
+client=doubao
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --workbuddy) client=workbuddy ;;
         --personal) personal=yes ;;
         --from)
             [ "$source" = release ] && [ "$#" -gt 1 ] && [ -d "$2" ] || fail '请指定包含 ZIP 和 SHA256SUMS 的目录'
@@ -18,7 +20,7 @@ while [ "$#" -gt 0 ]; do
         --build)
             [ "$source" = release ] || fail '只能选择一种安装来源'
             source=build ;;
-        *) fail '用法：sh install.sh [--from 目录] [--personal]' ;;
+        *) fail '用法：sh install.sh [--from 目录] [--personal | --workbuddy]' ;;
     esac
     shift
 done
@@ -33,7 +35,13 @@ esac
 pkg=codex-relay-$target.zip
 base=https://github.com/zhengyuhong/skills/releases/download/v1.0.0
 root=$HOME/.agents
-if [ "$personal" = yes ]; then root=$HOME/.local; fi
+if [ "$client" = workbuddy ]; then
+    [ "$personal" = no ] || fail '个人上传仅适用于豆包'
+    [ "$source" != release ] || fail 'WorkBuddy 请使用 make install-workbuddy 或 --workbuddy --from 目录'
+    root=$HOME/.workbuddy
+elif [ "$personal" = yes ]; then
+    root=$HOME/.local
+fi
 mkdir -p "$root"
 work=$(mktemp -d "$root/.relay-install.XXXXXXXX")
 backup=
@@ -75,7 +83,14 @@ else
     )
 fi
 grep -qx 'name: codex-relay' "$stage/SKILL.md" || fail '技能名称不匹配'
-"$stage/scripts/codex-relay" capabilities >/dev/null
+capabilities=$("$stage/scripts/codex-relay" capabilities)
+if [ "$client" = workbuddy ]; then
+    # Older Doubao ZIPs have the same filename and version.
+    grep -Fq '.workbuddy/skills/codex-relay/' "$stage/SKILL.md" &&
+        printf '%s\n' "$capabilities" | grep -Fq '"thread timeline"' &&
+        printf '%s\n' "$capabilities" | grep -Fq '"--view?"' ||
+        fail '安装包缺少 WorkBuddy 规则或会话查询能力，请使用当前源码重新打包'
+fi
 
 if [ "$personal" = yes ]; then
     mkdir -p "$root/bin"
@@ -111,4 +126,9 @@ if [ -e "$dest" ]; then
     printf '旧版备份 %s\n' "$backup"
 fi
 mv "$stage" "$dest"
-printf '本地技能已安装 %s\n请在豆包工作新建「本地电脑」任务，选择 Codex Relay。\n' "$dest"
+printf '本地技能已安装 %s\n' "$dest"
+if [ "$client" = workbuddy ]; then
+    printf '请在 WorkBuddy 新建任务，选择 Codex Relay。\n'
+else
+    printf '请在豆包工作新建「本地电脑」任务，选择 Codex Relay。\n'
+fi

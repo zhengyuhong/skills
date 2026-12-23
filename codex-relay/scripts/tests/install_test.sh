@@ -10,7 +10,7 @@ chmod +x "$tmp/stubs/uname"
 export PATH="$tmp/stubs:$PATH"
 pkg=codex-relay-linux-amd64.zip
 fallback=$HOME/.local/bin/codex-relay
-printf '%s\n' '---' 'name: codex-relay' '---' > "$tmp/pkg/SKILL.md"
+cp ../SKILL.md "$tmp/pkg/SKILL.md"
 printf '%s\n' '#!/bin/sh' '[ "$1" = capabilities ]' > "$tmp/pkg/scripts/codex-relay"
 
 package_fixture() {
@@ -19,7 +19,9 @@ package_fixture() {
 }
 install_fixture() { sh install.sh --from "$tmp" "$@"; }
 expect_failure() {
-    if install_fixture >/dev/null 2>&1; then echo "Unexpected successful installation: $1" >&2; exit 1; fi
+    label=$1
+    shift
+    if install_fixture "$@" >/dev/null 2>&1; then echo "Unexpected successful installation: $label" >&2; exit 1; fi
 }
 package_fixture
 install_fixture --personal
@@ -45,7 +47,10 @@ echo 'exit 1' >> "$tmp/pkg/scripts/codex-relay"
 package_fixture
 expect_failure 'failed capabilities'
 "$runner" capabilities
-printf '%s\n' '#!/bin/sh' 'exit 0' > "$tmp/pkg/scripts/codex-relay"
+cat > "$tmp/pkg/scripts/codex-relay" <<'STUB'
+#!/bin/sh
+echo '{"commands":[{"command":"thread timeline"},{"command":"thread list","options":["--view?"]}]}'
+STUB
 echo 'updated' >> "$tmp/pkg/SKILL.md"
 package_fixture
 install_fixture
@@ -61,4 +66,25 @@ mkdir -p "$HOME/.agents/skills/codex-relay"
 echo custom > "$HOME/.agents/skills/codex-relay/SKILL.md"
 expect_failure 'unrelated skill'
 grep -qx custom "$HOME/.agents/skills/codex-relay/SKILL.md"
+export HOME="$tmp/local home"
+expect_failure 'personal upload for WorkBuddy' --personal --workbuddy
+install_fixture --workbuddy
+wb=$HOME/.workbuddy/skills/codex-relay
+cmp "$skill/SKILL.md" "$wb/SKILL.md"
+cmp "$runner" "$wb/scripts/codex-relay"
+test -x "$wb/scripts/codex-relay"
+test -L "$skill"
+grep -qx updated "$skill/SKILL.md"
+install_fixture --workbuddy
+test ! -e "$HOME"/.workbuddy/relay-backup.*
+printf '%s\n' '#!/bin/sh' 'echo "{}"' > "$tmp/pkg/scripts/codex-relay"
+package_fixture
+expect_failure 'old relay binary' --workbuddy
+cp "$runner" "$tmp/pkg/scripts/codex-relay"
+printf '%s\n' '---' 'name: codex-relay' '---' > "$tmp/pkg/SKILL.md"
+package_fixture
+expect_failure 'Doubao-only skill' --workbuddy
+cmp "$runner" "$wb/scripts/codex-relay"
+cmp "$skill/SKILL.md" "$wb/SKILL.md"
+test ! -e "$HOME"/.workbuddy/relay-backup.*
 echo "Installer tests passed"

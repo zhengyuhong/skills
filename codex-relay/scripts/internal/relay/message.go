@@ -223,7 +223,7 @@ func query(c command, v view, row *store.State) (Object, error) {
 	if c.op == "ack" {
 		p := row.Played
 		if p == nil || p.Token != c.key || !equal(p.Base, row.Ack) || !slices.ContainsFunc(unread, func(r reply) bool { return r.Ref == p.End }) {
-			return nil, userError("播报令牌已失效")
+			return nil, userError("已读令牌已失效")
 		}
 		row.Ack = &p.End
 		row.Played = nil
@@ -322,6 +322,10 @@ func (s *session) status(c command, v view, row *store.State) (Object, error) {
 	if d.CID != "" {
 		out["message_id"] = d.CID
 		out["mode"] = d.Mode
+		// Include the gaps between separate waits, even across client processes.
+		if elapsed := time.Now().UnixMilli() - int64(d.At*1000); c.wait > 0 && d.At > 0 && elapsed >= 0 {
+			out["elapsed_since_send_ms"] = elapsed
+		}
 	}
 	if d.Parent != "" {
 		out["parent_message_id"] = d.Parent
@@ -361,7 +365,16 @@ func (s *session) follow(c command, progress string) (Object, error) {
 				if v.active != "" {
 					last["active_turn_id"] = v.active
 				}
-				if v.delivery != nil || v.progress == "rejected" {
+				// An interrupted predecessor can leave the native queue paused.
+				// An explicit "message wait" is required to restart it.
+				if c.op == "status" && v.progress == "queued" && v.active == "" &&
+					v.latest != nil && v.latest.Status == "interrupted" && t.Status.Type != "active" {
+					last["status"] = "paused"
+					last["progress"] = v.progress
+					return last, nil
+				}
+				if v.delivery != nil || v.progress == "rejected" ||
+					c.op == "status" && (v.progress == "unconfirmed" || row.Question != nil || row.ReviewRequired) {
 					checkDecision(&row, v)
 					out, e := s.status(c, v, &row)
 					if e != nil {
@@ -396,5 +409,6 @@ func (s *session) follow(c command, progress string) (Object, error) {
 	}
 	last["status"] = "timeout"
 	last["progress"] = progress
+	last["continue_wait"] = progress == "queued" || progress == "consumed" || progress == "processing"
 	return last, nil
 }

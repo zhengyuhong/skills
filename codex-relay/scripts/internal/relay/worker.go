@@ -91,6 +91,10 @@ func Run(args []string, input io.Reader) (Object, error) {
 	}
 	defer s.client.Close()
 	defer s.db.Close()
+	// Passive waits must not occupy the writer socket or resume a paused queue.
+	if c.op == "status" && c.wait > 0 {
+		return s.follow(c, "unconfirmed")
+	}
 	var out Object
 	var l net.Listener
 	if routed(c.op) {

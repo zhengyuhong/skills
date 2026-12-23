@@ -50,16 +50,39 @@ func (s *session) threads(id string) ([]store.Summary, error) {
 	return ts, nil
 }
 
-func (s *session) directory() (Object, error) {
+// Count after resolving project roots and including newly created empty threads.
+// Keep the full directory order without exposing paths or session titles.
+func projectView(groups []project, ts []store.Summary, labelsUnavailable bool) Object {
+	counts := make(map[string]int)
+	for _, t := range ts {
+		if t.ProjectID != nil {
+			counts[*t.ProjectID]++
+		}
+	}
+	rows := make([]Object, 0, len(groups))
+	ungrouped := len(ts)
+	for i, p := range groups {
+		n := counts[p.ID]
+		ungrouped -= n
+		rows = append(rows, Object{
+			"number": i + 1, "id": p.ID, "name": p.Name,
+			"root_count": len(p.Roots), "session_count": n,
+		})
+	}
+	return Object{
+		"projects": rows, "project_count": len(rows), "session_count": len(ts),
+		"ungrouped_count": ungrouped, "labels_unavailable": labelsUnavailable,
+	}
+}
+
+func (s *session) directory(projectsOnly bool) (Object, error) {
 	ts, err := s.threads("")
 	if err != nil {
 		return nil, err
 	}
 	groups, labelsErr := s.groups()
 	owners := map[string]*string{}
-	projects := make([]Object, 0, len(groups))
 	for _, p := range groups {
-		projects = append(projects, Object{"id": p.ID, "name": p.Name, "roots": p.Roots})
 		for _, r := range p.Roots {
 			path := canonical(rootPath(r))
 			if owner, ok := owners[path]; ok && (owner == nil || *owner != p.ID) {
@@ -84,15 +107,25 @@ func (s *session) directory() (Object, error) {
 		}
 	}
 	slices.SortFunc(ts, order)
+	for i := range ts {
+		if ts[i].ProjectID == nil {
+			ts[i].ProjectID = owners[canonical(ts[i].Cwd)]
+		}
+	}
+	if projectsOnly {
+		return projectView(groups, ts, labelsErr != nil), nil
+	}
+
+	projects := make([]Object, 0, len(groups))
+	for _, p := range groups {
+		projects = append(projects, Object{"id": p.ID, "name": p.Name, "roots": p.Roots})
+	}
 	type entry struct {
 		store.Summary
 		Verify bool `json:"verify"`
 	}
 	sessions := []entry{}
 	for _, t := range ts {
-		if t.ProjectID == nil {
-			t.ProjectID = owners[canonical(t.Cwd)]
-		}
 		sessions = append(sessions, entry{t, !listed[t.ID]})
 	}
 	return Object{"projects": projects, "sessions": sessions, "labels_unavailable": labelsErr != nil}, nil

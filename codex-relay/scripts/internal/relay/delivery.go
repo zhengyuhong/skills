@@ -14,6 +14,9 @@ func (s *session) operate(c command) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c.op == "timeline" {
+		return s.readTimeline(t, c)
+	}
 	var baseline *string
 	for i := len(t.Turns) - 1; i >= 0; i-- {
 		var x turn
@@ -39,7 +42,11 @@ func (s *session) operate(c command) (Object, error) {
 		return out, s.db.Save(id, row)
 	}
 	if c.op == "enter" {
-		out := Object{"id": id, "name": t.Name, "projectId": t.ProjectID}
+		page, err := timeline(t, c)
+		if err != nil {
+			return nil, err
+		}
+		out := Object{"id": id, "name": t.Name, "projectId": t.ProjectID, "timeline": page}
 		if row.ReviewRequired {
 			out["review_required"] = true
 		}

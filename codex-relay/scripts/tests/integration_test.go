@@ -5,6 +5,7 @@ package tests
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -39,9 +40,10 @@ func require(t *testing.T, ok bool, what string) {
 	}
 }
 
-func install(t *testing.T, dir string) string {
+func install(t *testing.T, home, client string) string {
 	platform := runtime.GOOS + "-" + runtime.GOARCH
-	path := "../dist/codex-relay-" + platform + ".zip"
+	pkg := "codex-relay-" + platform + ".zip"
+	path := filepath.Join("../dist", pkg)
 	z, err := zip.OpenReader(path)
 	check(t, err)
 	defer z.Close()
@@ -63,8 +65,25 @@ func install(t *testing.T, dir string) string {
 		check(t, err)
 		require(t, bytes.Equal(want, data), "stale zip entry")
 	}
-	check(t, exec.Command("unzip", "-q", path, "-d", dir).Run())
-	return filepath.Join(dir, "scripts", "codex-relay")
+	// Run the real offline installer so each client uses its own installed files.
+	dir := t.TempDir()
+	data, err := os.ReadFile(path)
+	check(t, err)
+	check(t, os.WriteFile(filepath.Join(dir, pkg), data, 0600))
+	manifest := fmt.Sprintf("%x  %s\n", sha256.Sum256(data), pkg)
+	check(t, os.WriteFile(filepath.Join(dir, "SHA256SUMS"), []byte(manifest), 0600))
+	args := []string{"../install.sh", "--from", dir}
+	root := ".agents"
+	if client == "workbuddy" {
+		args = append(args, "--workbuddy")
+		root = ".workbuddy"
+	}
+	cmd := exec.CommandContext(t.Context(), "sh", args...)
+	cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH")}
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("install %s: %v: %s", client, err, output)
+	}
+	return filepath.Join(home, root, "skills", "codex-relay", "scripts", "codex-relay")
 }
 
 // The actual CLI and database run in an isolated home. Only /responses is local.
@@ -144,9 +163,22 @@ func model(t *testing.T, calls *atomic.Int32, gates map[string]chan struct{}) st
 }
 
 func TestPackagedRelay(t *testing.T) {
+	for _, client := range []string{"doubao", "workbuddy"} {
+		t.Run(client, func(t *testing.T) {
+			testPackagedRelay(t, client)
+		})
+	}
+}
+
+func testPackagedRelay(t *testing.T, client string) {
 	temp := t.TempDir()
-	executable := install(t, temp)
 	home := filepath.Join(temp, "home")
+	executable := install(t, home, client)
+	other := "workbuddy"
+	if client == "workbuddy" {
+		other = "doubao"
+	}
+	peer := install(t, home, other)
 	code := filepath.Join(home, "codex")
 	cwd := filepath.Join(temp, "workspace")
 	check(t, os.MkdirAll(code, 0700))
@@ -156,6 +188,8 @@ func TestPackagedRelay(t *testing.T) {
 	config := fmt.Sprintf(`model="mock-model"
 model_provider="local_test"
 sandbox_mode="read-only"
+[features]
+plugins=false
 [model_providers.local_test]
 name="Local Test"
 base_url="%s/v1"
@@ -208,18 +242,49 @@ stream_max_retries=0
 		}
 	}
 	create := func(title string) string { return ok(title, "thread create", "--project-id", pid)["id"].(string) }
+	// Exercise the two input forms used by the WorkBuddy terminal, without
+	// interpolating the user's text into a shell script.
+	shell := func(script string, args ...string) object {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "sh", append([]string{"-c", script, "sh", executable}, args...)...)
+		data, err := cmd.Output()
+		check(t, err)
+		var result object
+		check(t, json.Unmarshal(data, &result))
+		return result
+	}
 	title := "新会话 $(echo ignored) \"hello\""
-	id := create(title)
+	var id string
+	if client == "workbuddy" {
+		created := shell(`printf '%s\n' "$2" | "$1" thread create --project-id "$3"`, title, pid)
+		require(t, created["name"] == title, "title changed")
+		id = created["id"].(string)
+	} else {
+		id = create(title)
+	}
 	args := func(extra ...string) []string { return append([]string{"--thread-id", id}, extra...) }
 	act := func(body, op string, extra ...string) object { t.Helper(); return ok(body, op, args(extra...)...) }
 	t.Run("directory_and_whitelist", func(t *testing.T) {
 		caps := ok("", "capabilities")
 		require(t, caps["version"] == "1.0.0", "Codex Relay version must stay at 1.0.0")
-		require(t, len(caps["commands"].([]any)) == 24, "commands")
+		require(t, len(caps["commands"].([]any)) == 25, "commands")
 		require(t, ok("", "project list")["projects"].([]any)[0].(object)["id"] == pid, "project")
 		check(t, control.Call("project/create", object{"name": "另一项目", "roots": []object{{"path": t.TempDir()}}, "idempotencyKey": "two"}, &project))
 		directory := ok("", "thread list")["projects"].([]any)
 		require(t, len(directory) == 2, "expected two test projects")
+		view := ok("", "thread list", "--view", "projects")
+		rows := view["projects"].([]any)
+		require(t, len(rows) == len(directory) && view["sessions"] == nil, "project view leaked sessions or omitted projects")
+		for i, item := range rows {
+			r := item.(object)
+			require(t, r["number"] == float64(i+1) && r["id"] == directory[i].(object)["id"], "project numbering changed")
+			want := 0
+			if r["id"] == pid {
+				want = 1
+			}
+			require(t, r["session_count"] == float64(want) && r["roots"] == nil, "wrong project view")
+		}
+		reject("", "thread list", "--view", "unknown")
 		for _, op := range []string{"project list", "rpc project/list"} {
 			projects := ok("", op)["projects"].([]any)
 			require(t, len(projects) == len(directory), op+" project count mismatch")
@@ -239,10 +304,17 @@ stream_max_retries=0
 		require(t, ok("", "rpc thread/read", "--json", payload)["thread"].(object)["name"] == title, "wrong thread")
 		ok("", "rpc thread/queue/list", "--json", payload)
 	})
-	text := "测试 $(touch side_effect)\n第二行"
-	first := act(text, "message send")
+	text := "测试 '引号' $(touch side_effect) 100% \\n\n第二行"
+	var first object
+	if client == "workbuddy" {
+		file := filepath.Join(temp, "input text.txt")
+		check(t, os.WriteFile(file, []byte(text), 0600))
+		first = shell(`"$1" message send --thread-id "$2" < "$3"`, id, file)
+	} else {
+		first = act(text, "message send")
+	}
 	ref := first["current_ref"].(string)
-	t.Run("receipts_and_playback", func(t *testing.T) {
+	t.Run("receipts_and_ack", func(t *testing.T) {
 		require(t, first["delivery"].(object)["text"] == "答复1，是否继续？", "wrong response")
 		require(t, act(text, "message send")["status"] == "duplicate", "repeated send")
 		require(t, act("", "message wait")["delivery"].(object)["ref"] == ref, "wrong receipt")
@@ -258,9 +330,26 @@ stream_max_retries=0
 			t.Fatal("shell injection")
 		}
 	})
+	t.Run("shared_receipt_and_read_position", func(t *testing.T) {
+		query := func(op string, extra ...string) object {
+			t.Helper()
+			cmd := exec.CommandContext(t.Context(), peer, append([]string{"message", op}, args(extra...)...)...)
+			data, err := cmd.Output()
+			check(t, err)
+			var result object
+			check(t, json.Unmarshal(data, &result))
+			return result
+		}
+		status := query("status", "--message-id", first["message_id"].(string))
+		require(t, status["delivery"].(object)["ref"] == ref, "receipt missing in "+other)
+		require(t, len(query("unread")["replies"].([]any)) == 0, "read position lost in "+other)
+		require(t, calls.Load() == 1, "checking the receipt caused another delivery")
+	})
 	t.Run("confirmation_race", func(t *testing.T) {
 		q := act("原指令", "decision prepare")["token"].(string)
 		updated := act("新指令", "decision revise", "--token", q)["token"].(string)
+		poll := act("", "message status", "--message-id", first["message_id"].(string), "--wait-seconds", "1")
+		require(t, poll["status"] == "decision" && poll["token"] == updated && poll["continue_wait"] != true, "approval must stop automatic waits")
 		reject("", "decision approve", args("--token", q)...)
 		require(t, act("", "decision question")["token"] == updated, "question")
 		require(t, act("", "decision cancel", "--token", updated)["status"] == "cancelled" && calls.Load() == 1, "cancel")
@@ -300,11 +389,12 @@ stream_max_retries=0
 	})
 	if os.Getenv("RELAY_LONG_TEST") == "1" {
 		t.Run("timeout_then_wait", func(t *testing.T) {
-			r := act("DELAY_TEST", "message send")
-			require(t, r["status"] == "timeout", "foreground should time out")
+			r := act("DELAY_TEST", "message send", "--wait-seconds", "3")
+			require(t, r["status"] == "timeout" && r["continue_wait"] == true, "foreground should time out")
 			supplement := act("超时后追加", "message steer", "--turn-id", r["active_turn_id"].(string))
 			queued := act("超时后排队", "message queue")
-			first := act("", "message wait", "--message-id", r["message_id"].(string))
+			first := act("", "message status", "--message-id", r["message_id"].(string), "--wait-seconds", "480")
+			require(t, first["elapsed_since_send_ms"].(float64) >= 60000, "elapsed time must include previous wait")
 			require(t, first["progress"] == "completed" && first["turn_id"] == supplement["turn_id"], "lost original task")
 			require(t, act("", "message wait", "--message-id", queued["message_id"].(string))["progress"] == "completed" && calls.Load() == 6, "lost worker or duplicated request")
 		})
@@ -314,13 +404,20 @@ stream_max_retries=0
 		before := calls.Load()
 		id = create("混合会话")
 		first := act("PAUSE_A", "message send", "--wait-seconds", "1")
-		require(t, first["status"] == "timeout", "short wait")
+		require(t, first["status"] == "timeout" && first["continue_wait"] == true, fmt.Sprint(first))
 		mid := first["message_id"].(string)
+		for i := 0; i < 2; i++ {
+			poll := act("", "message status", "--message-id", mid, "--wait-seconds", "1")
+			require(t, poll["message_id"] == mid && poll["status"] == "timeout" && poll["continue_wait"] == true, fmt.Sprint(poll))
+		}
 		current := act("", "message pending")
 		turn := current["active_turn_id"].(string)
 		require(t, current["active_message_id"] == mid, "wrong turn")
 		wait := make(chan object, 1)
-		go func() { r, _ := invoke("", "message wait", args("--message-id", mid)...); wait <- r }()
+		go func() {
+			r, _ := invoke("", "message status", args("--message-id", mid, "--wait-seconds", "60")...)
+			wait <- r
+		}()
 		steer := func(text string) object { return act(text, "message steer", "--turn-id", turn) }
 		reject("late", "message steer", args("--turn-id", "wrong")...)
 		a := steer("补充一")
@@ -334,6 +431,8 @@ stream_max_retries=0
 		queue := []object{act("PAUSE_B", "message queue")}
 		require(t, act("PAUSE_B", "message queue")["status"] == "duplicate", "repeated queue")
 		queue = append(queue, act("普通发送", "message send", "--wait-seconds", "0"))
+		poll := act("", "message status", "--message-id", queue[1]["message_id"].(string), "--wait-seconds", "1")
+		require(t, poll["progress"] == "queued" && poll["continue_wait"] == true && poll["message_id"] == queue[1]["message_id"], fmt.Sprint(poll))
 		for _, text := range []string{"独立三", "独立四"} {
 			queue = append(queue, act(text, "message queue"))
 		}
@@ -357,7 +456,8 @@ stream_max_retries=0
 		require(t, next["status"] == "updated" && next["turn_id"] != turn, "queue monitor followed the wrong turn")
 		select {
 		case r := <-wait:
-			require(t, r["progress"] == "completed" && r["turn_id"] == turn, "waiter lost its original receipt")
+			require(t, r["progress"] == "completed" && r["turn_id"] == turn && r["message_id"] == mid && r["continue_wait"] != true, "waiter lost its original receipt")
+			require(t, r["elapsed_since_send_ms"].(float64) > 3000, "missing previous waits")
 		case <-time.After(12 * time.Second):
 			t.Fatal("wait did not finish")
 		}
@@ -433,6 +533,8 @@ stream_max_retries=0
 		_ = cmd.Wait()
 		close(gates["PAUSE_CRASH"])
 		time.Sleep(time.Second)
+		passive := act("", "message status", "--message-id", q["message_id"].(string), "--wait-seconds", "1")
+		require(t, passive["status"] == "paused" && passive["continue_wait"] != true, fmt.Sprint(passive))
 		res := act("", "message wait", "--message-id", q["message_id"].(string), "--wait-seconds", "12")
 		if res["progress"] != "completed" {
 			t.Fatalf("disconnect: %v pending=%v calls=%v", res, act("", "message pending"), calls.Load())
@@ -447,6 +549,8 @@ stream_max_retries=0
 
 	t.Run("live_progress", func(t *testing.T) {
 		id = create("实时事件")
+		initial := act("", "thread enter")["timeline"].(object)
+		require(t, initial["status"] == "empty" && len(initial["events"].([]any)) == 0, fmt.Sprint(initial))
 		first := act("STREAM_PROGRESS", "message send", "--wait-seconds", "1")
 		mid := first["message_id"].(string)
 		p := act("", "message progress", "--message-id", mid)
@@ -471,9 +575,26 @@ stream_max_retries=0
 		require(t, len(items) == 2 && items[1].(object)["text"] == "检查进度 50%", fmt.Sprint("events: ", all))
 		require(t, act("", "message events", "--after", fmt.Sprint(all["cursor"]))["status"] == "no_update", "replayed a consumed event")
 		require(t, len(act("", "message unread")["replies"].([]any)) == 0, "progress counted as final")
-		close(gates["show_answer"])
+		active := act("", "thread timeline", "--since", initial["cursor"].(string))
+		require(t, len(active["events"].([]any)) == 3 && active["events"].([]any)[0].(object)["text"] == "STREAM_PROGRESS", fmt.Sprint(active))
+		require(t, active["status"] == "inProgress", fmt.Sprint(active))
+		go func() {
+			time.Sleep(350 * time.Millisecond)
+			close(gates["show_answer"])
+		}()
+		tail := act("", "thread timeline", "--since", active["cursor"].(string), "--wait-seconds", "8")
+		require(t, len(tail["events"].([]any)) == 1, fmt.Sprint(tail))
 		done := act("", "message events", "--message-id", mid, "--after", fmt.Sprint(all["cursor"]), "--wait-seconds", "8")
 		require(t, done["status"] == "finished" && done["progress"] == "completed", fmt.Sprint("terminal: ", done))
+
+		replay := act("", "thread enter")["timeline"].(object)
+		history := replay["events"].([]any)
+		require(t, len(history) == 4 && len(active["events"].([]any))+len(tail["events"].([]any)) == 4, fmt.Sprint(active, tail, replay))
+		for i, want := range []string{"STREAM_PROGRESS", "准备检查测试数据", "检查进度 50%", "最终文本"} {
+			require(t, history[i].(object)["text"] == want, fmt.Sprint(replay))
+		}
+		latest := act("", "thread timeline", "--since", replay["cursor"].(string))
+		require(t, len(latest["events"].([]any)) == 0 && latest["status"] == "completed", fmt.Sprint(latest))
 		unread := act("", "message unread")
 		require(t, len(unread["replies"].([]any)) == 1 && unread["replies"].([]any)[0].(object)["text"] == "最终文本", "missing final")
 		act("", "message progress", "--message-id", mid)

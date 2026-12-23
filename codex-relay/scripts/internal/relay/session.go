@@ -110,7 +110,7 @@ func (s *session) run(c command) (Object, error) {
 		p, err := s.projects()
 		return Object{"projects": p}, err
 	case "thread":
-		return s.directory()
+		return s.directory(c.projectsOnly)
 	case "create":
 		return s.create(c)
 	case "rpc":
