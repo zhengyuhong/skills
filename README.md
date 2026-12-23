@@ -9,8 +9,8 @@
 
 | 平台 | 在仓库根目录执行 | 使用说明 |
 | --- | --- | --- |
-| [豆包](doubao/) | `make -C codex-relay/scripts install` | [安装指南](doubao/README.md#快速安装) · [首次验证](doubao/README.md#首次验证) |
+| [豆包](doubao/) | `make -C codex-relay/scripts install-douban` | [安装指南](doubao/README.md#快速安装) · [首次验证](doubao/README.md#首次验证) |
 | [WorkBuddy](workbuddy/) | `make -C codex-relay/scripts install-workbuddy` | [安装指南](workbuddy/README.md#快速安装) · [首次验证](workbuddy/README.md#首次验证) |
 
-- **同时安装**　在仓库根目录执行 `make -C codex-relay/scripts install install-workbuddy`。
+- **同时安装**　在仓库根目录执行 `make -C codex-relay/scripts install-douban install-workbuddy`。
 - **开发验证**　[开发指南](codex-relay/README.md#开发指南)列出构建依赖、测试命令和打包方式。

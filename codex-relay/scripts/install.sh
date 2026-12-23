@@ -57,7 +57,7 @@ stage=$work/codex-relay
 mkdir -p "$stage/scripts"
 
 if [ "$source" = build ]; then
-    # make install runs from scripts/ after building the native executable.
+    # The Makefile runs this from scripts/ after building the native executable.
     install -m 644 ../SKILL.md "$stage/SKILL.md"
     install -m 755 "bin/$target/scripts/codex-relay" "$stage/scripts/codex-relay"
 else

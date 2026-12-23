@@ -133,7 +133,7 @@
 
 | 安装方式 | 构建命令 | 安装位置 |
 | --- | --- | --- |
-| 豆包直装 | `make install` | `~/.agents/skills/codex-relay/` |
+| 豆包直装 | `make install-douban` | `~/.agents/skills/codex-relay/` |
 | 豆包上传 | `make install-personal` | 备用程序在 `~/.local/bin/codex-relay`，按提示上传 ZIP |
 | WorkBuddy 直装 | `make install-workbuddy` | `~/.workbuddy/skills/codex-relay/` |
 

@@ -32,8 +32,8 @@ integration: package
 release: $(PACKAGES)
 	cd dist && shasum -a 256 $(notdir $(PACKAGES)) > SHA256SUMS && shasum -a 256 -c SHA256SUMS
 
-.PHONY: install install-personal install-workbuddy
-install: build
+.PHONY: install-douban install-personal install-workbuddy
+install-douban: build
 	sh install.sh --build
 
 install-workbuddy: build

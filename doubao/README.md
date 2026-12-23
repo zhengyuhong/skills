@@ -34,7 +34,7 @@
 
 ### 安装程序
 
-- **源码安装**　在仓库根目录执行 `make -C codex-relay/scripts install`，构建条件见[开发指南](../codex-relay/README.md#开发指南)。
+- **源码安装**　在仓库根目录执行 `make -C codex-relay/scripts install-douban`，构建条件见[开发指南](../codex-relay/README.md#开发指南)。
 
 - **发布安装**　在终端执行下列命令。[安装脚本](../codex-relay/scripts/install.sh)会选择平台，下载 ZIP 和 SHA256SUMS，校验并试运行程序，成功后再安装技能。
 
